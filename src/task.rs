@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 
-pub fn record_task() -> String {
+pub fn record_task(mins: u64) -> String {
     loop {
-        print!("过去 25 分钟你完成了什么？\n> ");
+        print!("过去 {} 分钟你完成了什么？\n> ", mins);
         let _ = io::stdout().flush();
 
         let mut input = String::new();

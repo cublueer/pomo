@@ -1,6 +1,6 @@
 use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn default_log_path() -> PathBuf {
@@ -54,4 +54,77 @@ pub fn append_to_file(path: &PathBuf, line: &str) {
 
     file.write_all(line.as_bytes())
         .expect("无法写入日志文件");
+}
+
+pub fn read_history(log_path: &Path) -> Vec<(String, String)> {
+    let file = match fs::File::open(log_path) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(),
+    };
+
+    let reader = io::BufReader::new(file);
+    let mut entries: Vec<(String, String)> = Vec::new();
+
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        if !line.starts_with('[') {
+            continue;
+        }
+        if let Some(end) = line.find("] ") {
+            let timestamp = line[1..end].to_string();
+            let content = line[end + 2..].to_string();
+            if content.contains("开始倒计时") || content.contains("计时已取消") {
+                continue;
+            }
+            entries.push((timestamp, content));
+        }
+    }
+
+    entries
+}
+
+pub fn total_focused_minutes(log_path: &Path) -> u64 {
+    let file = match fs::File::open(log_path) {
+        Ok(f) => f,
+        Err(_) => return 0,
+    };
+
+    let reader = io::BufReader::new(file);
+    let mut total = 0u64;
+    let mut pending_mins: Option<u64> = None;
+
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        if !line.starts_with('[') || line.find("] ").is_none() {
+            continue;
+        }
+
+        let content = &line[line.find("] ").unwrap() + 2..];
+
+        if let Some(rest) = content.strip_prefix("开始倒计时 (") {
+            if let Some(end) = rest.find(')') {
+                if let Ok(mins) = rest[..end].parse::<u64>() {
+                    pending_mins = Some(mins);
+                    continue;
+                }
+            }
+        }
+
+        if content.contains("计时已取消") {
+            pending_mins = None;
+            continue;
+        }
+
+        if let Some(mins) = pending_mins.take() {
+            total += mins;
+        }
+    }
+
+    total
 }

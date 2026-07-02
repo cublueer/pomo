@@ -8,12 +8,14 @@ use std::env;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use log::{default_log_path, read_history, total_focused_minutes};
 use plugin::{PluginManager, TimerEvent};
 use plugins::{BellPlugin, FileLoggerPlugin};
 use task::record_task;
 use timer::Timer;
 
 const DEFAULT_DURATION_MINS: u64 = 25;
+const DEFAULT_HISTORY_LINES: usize = 20;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 enum Action {
@@ -21,17 +23,20 @@ enum Action {
     ShowHelp,
     ShowDoc,
     ShowVersion,
+    ShowHistory,
 }
 
 struct Config {
     action: Action,
     duration_mins: u64,
     plugin_dir: Option<PathBuf>,
+    history_lines: usize,
 }
 
 fn parse_args(args: &[String]) -> Config {
     let mut duration_mins: Option<u64> = None;
     let mut plugin_dir: Option<PathBuf> = None;
+    let mut history_lines = DEFAULT_HISTORY_LINES;
     let mut action = Action::Run;
     let mut i = 1;
 
@@ -48,6 +53,17 @@ fn parse_args(args: &[String]) -> Config {
             "--doc" => {
                 action = Action::ShowDoc;
                 break;
+            }
+            "--history" => {
+                action = Action::ShowHistory;
+            }
+            "-n" | "--lines" => {
+                i += 1;
+                if i < args.len() {
+                    if let Ok(n) = args[i].parse::<usize>() {
+                        history_lines = n;
+                    }
+                }
             }
             "-d" | "--duration" => {
                 i += 1;
@@ -83,6 +99,7 @@ fn parse_args(args: &[String]) -> Config {
         action,
         duration_mins: duration_mins.unwrap_or(DEFAULT_DURATION_MINS),
         plugin_dir,
+        history_lines,
     }
 }
 
@@ -97,13 +114,16 @@ fn print_help() {
            -v, --version             显示版本号\n\
                --doc                 显示插件开发文档摘要\n\
            -d, --duration <分钟>     设置倒计时分钟数（默认 25）\n\
+               --history             查看历史完成记录\n\
+           -n, --lines <数量>         指定显示条数（默认 20）\n\
                --plugin-dir <路径>   动态插件目录\n\
          \n\
          示例:\n\
            pomo                    25 分钟倒计时\n\
            pomo 30                 30 分钟倒计时\n\
            pomo -d 15              15 分钟倒计时\n\
-           pomo --doc              查看插件文档"
+           pomo --history          查看最近完成的任务\n\
+           pomo --history -n 50    查看最近 50 条任务"
     );
 }
 
@@ -133,6 +153,47 @@ fn print_doc() {
          \n\
          详细文档: https://github.com  (PLUGINS.md)"
     );
+}
+
+fn print_history(config: &Config) {
+    let log_path = default_log_path();
+    let entries = read_history(&log_path);
+
+    if entries.is_empty() {
+        println!("暂无历史记录。");
+        return;
+    }
+
+    let count = if config.history_lines == 0 {
+        entries.len()
+    } else {
+        config.history_lines.min(entries.len())
+    };
+    let start = entries.len().saturating_sub(count);
+
+    for (i, (ts, task)) in entries.iter().enumerate().skip(start) {
+        let short_ts = if ts.len() >= 16 { &ts[..16] } else { ts };
+        println!("#{:<4} {}  {}", i + 1, short_ts, task);
+    }
+
+    let total_mins = total_focused_minutes(&log_path);
+    let total_hours = total_mins / 60;
+
+    match total_hours {
+        h if h >= 100 => println!(
+            "\n🎉 你已经完成了 {} 小时的专注时间！惊人的毅力，继续保持！",
+            total_hours
+        ),
+        h if h >= 50 => println!(
+            "\n💪 你已经完成了 {} 小时的专注时间，了不起！",
+            total_hours
+        ),
+        h if h >= 10 => println!(
+            "\n🔥 你已经完成了 {} 小时的专注时间，很不错的开始！",
+            total_hours
+        ),
+        _ => {}
+    }
 }
 
 fn resolve_plugin_dir(config: &Config) -> PathBuf {
@@ -165,6 +226,10 @@ fn main() {
             print_doc();
             return;
         }
+        Action::ShowHistory => {
+            print_history(&config);
+            return;
+        }
         Action::Run => {}
     }
 
@@ -192,7 +257,7 @@ fn main() {
     }
 
     println!();
-    let task = record_task();
+    let task = record_task(config.duration_mins);
 
     plugin_manager.dispatch(&TimerEvent::Completed { task });
 
